@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Veil Protocol CLI: demo | bench | sim.
+
+RESEARCH TOY -- NOT SECURE MESSAGING. A simulation of metadata-resistant
+messaging (cover traffic, constant-rate sending, padding, mix delays,
+sealed sender) measured against a defined observer. Nothing here
+protects anyone.
+
+Exit codes:
+    0  success
+    2  refusal / usage error -- including "simulation core absent":
+       the CLI degrades honestly instead of inventing numbers
+    1  runtime failure (simulation or I/O error)
+
+The simulation itself lives in the ``veil`` package (Slice A):
+``veil.run_simulation(policy, scenario=..., seed=...)`` with
+``veil.POLICIES`` and ``veil.SCENARIOS``. This CLI only presents it.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+BANNER = (
+    "Veil Protocol -- RESEARCH TOY, NOT SECURE MESSAGING.\n"
+    "Simulation of metadata-resistant messaging vs a defined observer;\n"
+    "content encryption is assumed, not built. Nothing here protects anyone."
+)
+
+# Contract constants, used only to phrase help/refusal text when the core
+# is absent. When the core is present its own POLICIES/SCENARIOS win.
+FALLBACK_POLICIES = ("plain_e2e", "tor_like", "veil", "veil_no_cover")
+FALLBACK_SCENARIOS = (
+    "normal", "sparse", "busy", "bursty", "small_network", "intersection",
+)
+
+
+def load_core():
+    """Return the veil module, or None if the simulation core is absent.
+
+    Absent includes the scaffold state where ``veil/`` is a bare namespace
+    package with no ``run_simulation``.
+    """
+    if REPO_ROOT not in sys.path:
+        sys.path.insert(0, REPO_ROOT)
+    try:
+        import veil
+    except Exception:
+        return None
+    if not callable(getattr(veil, "run_simulation", None)):
+        return None
+    if not getattr(veil, "POLICIES", None) or not getattr(veil, "SCENARIOS", None):
+        return None
+    return veil
+
+
+def refuse(command):
+    print(
+        f"veil {command}: refusing -- simulation core absent "
+        "(veil.run_simulation not found).\n"
+        "veil: no numbers to show, and none will be invented. "
+        "Land Slice A (veil/) first;\n"
+        "veil: SPEC.md, THREAT_MODEL.md and WHY_NOT_YET.md describe the model.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def fmt(value, spec=".3f"):
+    if isinstance(value, (int, float)):
+        return format(value, spec)
+    return str(value)
+
+
+def print_table(rows):
+    """rows: list of run_simulation dicts. Small, fixed-width table."""
+    header = (
+        f"{'policy':<16} {'scenario':<16} {'observer':>9} {'intersect':>10} "
+        f"{'anon_set':>9} {'overhead':>9} {'cover':>7} "
+        f"{'lat_mean':>9} {'lat_p95':>8} {'delivered':>10}"
+    )
+    print(header)
+    print("-" * len(header))
+    for r in rows:
+        print(
+            f"{str(r.get('policy', '?')):<16} "
+            f"{str(r.get('scenario', '?')):<16} "
+            f"{fmt(r.get('observer_accuracy')):>9} "
+            f"{fmt(r.get('intersection_accuracy')):>10} "
+            f"{fmt(r.get('anonymity_set'), '.1f'):>9} "
+            f"{fmt(r.get('overhead_ratio'), '.2f'):>8}x "
+            f"{fmt(r.get('cover_ratio'), '.2f'):>7} "
+            f"{fmt(r.get('mean_latency'), '.1f'):>9} "
+            f"{fmt(r.get('p95_latency'), '.1f'):>8} "
+            f"{fmt(r.get('delivery_rate')):>10}"
+        )
+
+
+def run_one(veil, policy, scenario, seed, users=None, ticks=None):
+    kwargs = {"scenario": scenario, "seed": seed}
+    if users is not None:
+        kwargs["users"] = users
+    if ticks is not None:
+        kwargs["ticks"] = ticks
+    return veil.run_simulation(policy, **kwargs)
+
+
+def cmd_sim(veil, args):
+    policies = [args.policy] if args.policy else list(veil.POLICIES)
+    rows = [
+        run_one(veil, policy, args.scenario, args.seed, args.users, args.ticks)
+        for policy in policies
+    ]
+    print(BANNER)
+    print()
+    print_table(rows)
+    print()
+    print(
+        "observer/intersect: fraction of real messages whose sender-receiver "
+        "pair the\nobserver links correctly (lower is better; compare against "
+        "chance for the\nuser count). overhead: wire bytes / useful bytes. "
+        "latency in ticks."
+    )
+    return 0
+
+
+def cmd_demo(veil, args):
+    print(BANNER)
+    print()
+    print("Same seeded traffic, four policies (scenario=normal, seed=42):")
+    print()
+    rows = [run_one(veil, policy, "normal", 42) for policy in veil.POLICIES]
+    print_table(rows)
+    print()
+    print("How to read this:")
+    print("  plain_e2e     content encrypted, metadata exposed -- the observer")
+    print("                reads sender/receiver/time/size off the wire.")
+    print("  tor_like      no direct link, but entry/exit timing+size correlate.")
+    print("  veil          constant-rate fixed-size cells + cover + mix shuffle;")
+    print("                the observer guesses among the anonymity set.")
+    print("  veil_no_cover ablation: padding+mix+sealed sender, no cover. The")
+    print("                gap to veil is what cover traffic buys -- and the")
+    print("                overhead column is what it costs.")
+    print()
+    print("Then the regimes where it strains (policy=veil):")
+    print()
+    rows = [
+        run_one(veil, "veil", scenario, 42)
+        for scenario in ("small_network", "sparse", "intersection")
+        if scenario in veil.SCENARIOS
+    ]
+    if rows:
+        print_table(rows)
+        print()
+    print("Small/sparse networks shrink the anonymity set; repeated pairs let")
+    print("intersection attacks accumulate evidence over time. Full grid:")
+    print("  bin/veil bench   (all policies x scenarios x seeds 1, 42, 1337)")
+    print("Background: SPEC.md, THREAT_MODEL.md, WHY_NOT_YET.md.")
+    return 0
+
+
+def cmd_bench(args):
+    bench_py = os.path.join(REPO_ROOT, "bench", "bench.py")
+    if not os.path.isfile(bench_py):
+        print(f"veil bench: {bench_py} not found", file=sys.stderr)
+        return 1
+    # Delegate so there is exactly one benchmark implementation; its exit
+    # code (0 ran / 2 refused, core absent / 1 failed) is ours.
+    completed = subprocess.run([sys.executable, bench_py], check=False)
+    return completed.returncode
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="veil",
+        description="Veil Protocol simulation CLI. RESEARCH TOY -- "
+                    "NOT SECURE MESSAGING.",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("demo", help="guided comparison of all four policies")
+
+    sim = sub.add_parser(
+        "sim", help="run one scenario (all policies, or one with --policy)"
+    )
+    sim.add_argument("--policy", default=None,
+                     help="one of: " + ", ".join(FALLBACK_POLICIES)
+                          + " (default: all)")
+    sim.add_argument("--scenario", default="normal",
+                     help="one of: " + ", ".join(FALLBACK_SCENARIOS)
+                          + " (default: normal)")
+    sim.add_argument("--seed", type=int, default=42, help="default: 42")
+    sim.add_argument("--users", type=int, default=None,
+                     help="override scenario user count")
+    sim.add_argument("--ticks", type=int, default=None,
+                     help="override scenario length in ticks")
+
+    sub.add_parser(
+        "bench",
+        help="all policies x scenarios x seeds {1,42,1337} -> "
+             "bench/results.json (refuses, exit 2, if core absent)",
+    )
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command is None:
+        parser.print_help(sys.stderr)
+        return 2
+
+    if args.command == "bench":
+        # bench.py performs its own core-absence refusal (exit 2).
+        return cmd_bench(args)
+
+    veil = load_core()
+    if veil is None:
+        return refuse(args.command)
+
+    # Validate against the core's own constants; a typo is a usage error
+    # (exit 2), not a traceback.
+    if args.command == "sim":
+        if args.policy is not None and args.policy not in veil.POLICIES:
+            print(f"veil sim: unknown policy {args.policy!r}; "
+                  f"choose from {', '.join(veil.POLICIES)}", file=sys.stderr)
+            return 2
+        if args.scenario not in veil.SCENARIOS:
+            print(f"veil sim: unknown scenario {args.scenario!r}; "
+                  f"choose from {', '.join(veil.SCENARIOS)}", file=sys.stderr)
+            return 2
+
+    try:
+        if args.command == "demo":
+            return cmd_demo(veil, args)
+        return cmd_sim(veil, args)
+    except ValueError as exc:
+        print(f"veil {args.command}: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"veil {args.command}: failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
