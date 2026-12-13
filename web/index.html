@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veil Protocol — metadata simulation (research toy)</title>
+<meta name="description" content="In-browser simulation of metadata-resistant messaging: plain E2E vs Tor-like vs Veil cover traffic vs no-cover ablation. Research toy, not secure messaging.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="loading" role="status" aria-live="polite">
+  <div class="loading-card">
+    <p class="loading-title">Loading simulation…</p>
+    <p>Preparing the mix, the users, and the observer. No network, no real messages.</p>
+  </div>
+</div>
+
+<header class="banner" role="banner">
+  <strong>RESEARCH TOY — NOT SECURE MESSAGING.</strong>
+  <span>This is a labelled in-browser simulation. No real cryptography, no real
+  network, nothing here protects anyone. Message content is assumed encrypted by
+  an underlying end-to-end layer this project does not build; Veil studies only
+  the metadata: who talks to whom, when, and how much.</span>
+</header>
+
+<main>
+  <div class="title-row">
+    <div>
+      <h1>Veil Protocol</h1>
+      <p class="lede">Can cover traffic hide <em>who talks to whom</em> from a global
+      passive observer — and what does it cost? Watch the observer guess.</p>
+    </div>
+    <p class="sim-tag">In-browser simulation<br><span>Seeded people, invented messages</span></p>
+  </div>
+
+  <section class="controls" aria-label="Simulation controls">
+    <fieldset class="control-group">
+      <legend>Policy</legend>
+      <div class="segmented" role="radiogroup" aria-label="Policy">
+        <label><input type="radio" name="policy" value="plain_e2e"><span>Plain E2E</span></label>
+        <label><input type="radio" name="policy" value="tor_like"><span>Tor-like</span></label>
+        <label><input type="radio" name="policy" value="veil" checked><span>Veil</span></label>
+        <label><input type="radio" name="policy" value="veil_no_cover"><span>Veil, no cover</span></label>
+      </div>
+    </fieldset>
+
+    <div class="control-group">
+      <label for="scenario">Scenario</label>
+      <select id="scenario">
+        <option value="normal" selected>Normal — 8 people, steady chatter</option>
+        <option value="sparse">Sparse — 8 people, rare messages</option>
+        <option value="busy">Busy — 10 people, lots of messages</option>
+        <option value="bursty">Bursty — quiet, then everyone at once</option>
+        <option value="small_network">Small network — only 3 people</option>
+        <option value="intersection">Intersection — same pairs, again and again</option>
+      </select>
+    </div>
+
+    <div class="control-group">
+      <label for="coverRate">Cover rate
+        <output id="coverRateOut" for="coverRate">1 cell / person / tick</output>
+      </label>
+      <input type="range" id="coverRate" min="1" max="4" step="1" value="1"
+             aria-describedby="coverRateNote">
+      <p class="note" id="coverRateNote">Veil only: fixed-size cells every person
+      sends every tick, real or cover. More cover = more bandwidth.</p>
+    </div>
+
+    <div class="control-group buttons">
+      <button type="button" id="pauseBtn" aria-pressed="false">Pause</button>
+      <button type="button" id="stepBtn">Step one tick</button>
+      <button type="button" id="resetBtn">Reset counters</button>
+    </div>
+  </section>
+
+  <p id="motionNote" class="motion-note" hidden>
+    Reduced motion is on, so the simulation starts paused. Use
+    <strong>Step one tick</strong> to advance it, or press Resume to animate anyway.
+  </p>
+
+  <section class="stage-grid">
+    <div class="stage-card">
+      <div class="stage-head">
+        <h2 id="stageTitle">Veil: constant streams in, shuffled deliveries out</h2>
+        <p id="stageCaption">Every person sends identical fixed-size cells at a constant
+        rate, whether or not they have anything to say. The mix holds cells, then
+        releases real deliveries shuffled. Cover cells die inside the mix.</p>
+      </div>
+      <canvas id="stage" width="960" height="540" tabindex="0" role="img"
+        aria-label="Simulation stage. Senders on the left, a mix in the centre, receivers on the right. Use the policy controls above to change what the observer can see; counters and observer guesses are listed beside and below the stage."></canvas>
+      <div class="legend" aria-label="Legend">
+        <span><i class="dot dot-real"></i> real message / delivery</span>
+        <span><i class="dot dot-cover"></i> cover cell (indistinguishable on the wire)</span>
+        <span><i class="dot dot-exposed"></i> exposed sender→receiver link</span>
+        <span><i class="dot dot-hint"></i> timing / size hint at the edges</span>
+      </div>
+    </div>
+
+    <aside class="observer-card" aria-labelledby="observerTitle">
+      <h2 id="observerTitle">The observer</h2>
+      <p class="observer-sub">A global passive observer sees only what the policy
+      leaks. For each delivery it guesses the sender. The verdict is shown for
+      teaching — a real observer never gets told.</p>
+      <p class="accuracy-big"><span id="accuracyBig">—</span>
+        <span class="accuracy-label">of guesses correct</span></p>
+      <p id="chanceLine" class="chance-line">Chance alone would score about 13% with 8 people.</p>
+      <ol id="guessLog" class="guess-log" aria-label="Recent observer guesses"></ol>
+      <p id="observerHow" class="observer-how"></p>
+    </aside>
+  </section>
+
+  <section class="counters" aria-label="Counters">
+    <article class="counter">
+      <h3>Observer accuracy</h3>
+      <p class="counter-value" id="cAccuracy">—</p>
+      <p class="counter-words" id="cAccuracyWords">No deliveries yet. Let it run a few ticks.</p>
+    </article>
+    <article class="counter">
+      <h3>Bandwidth overhead</h3>
+      <p class="counter-value" id="cOverhead">—</p>
+      <p class="counter-words" id="cOverheadWords">Wire cells sent for every useful message cell.</p>
+    </article>
+    <article class="counter">
+      <h3>Latency</h3>
+      <p class="counter-value" id="cLatency">—</p>
+      <p class="counter-words" id="cLatencyWords">Average ticks from sending to delivery.</p>
+    </article>
+    <article class="counter">
+      <h3>Anonymity set</h3>
+      <p class="counter-value" id="cAnon">—</p>
+      <p class="counter-words" id="cAnonWords">Plausible senders the observer must choose between, per delivery.</p>
+    </article>
+    <article class="counter">
+      <h3>Delivered</h3>
+      <p class="counter-value" id="cDelivered">0</p>
+      <p class="counter-words" id="cDeliveredWords">Real messages delivered so far this run.</p>
+    </article>
+  </section>
+
+  <p class="sr-only" aria-live="polite" id="liveSummary"></p>
+
+  <section class="explain">
+    <h2>What you are looking at</h2>
+    <div class="explain-grid">
+      <article>
+        <h3>Plain E2E</h3>
+        <p>Content is encrypted; metadata is not. The observer sees exact sender,
+        receiver, time and size, so every line is drawn in the open and every
+        guess is right. This is roughly how mainstream messengers look to a
+        network-level observer.</p>
+      </article>
+      <article>
+        <h3>Tor-like</h3>
+        <p>No direct link, but the observer watches both edges: a burst leaves a
+        sender, a similar-sized burst arrives at a receiver a few hops later.
+        Timing and size correlation recovers many links — especially when few
+        people are active, or the same pair talks repeatedly.</p>
+      </article>
+      <article>
+        <h3>Veil</h3>
+        <p>Constant-rate, fixed-size cells from everyone, sealed sender, mix
+        delays and shuffled batches. The wire looks the same whether you are
+        talking or silent, so the observer is left guessing among everyone.
+        The price is bandwidth, latency and battery — watch the overhead counter,
+        especially in the sparse scenario.</p>
+      </article>
+      <article>
+        <h3>Veil, no cover (ablation)</h3>
+        <p>Padding, mix and sealed sender, but people only send when they have
+        something real. Now <em>being active at all</em> is the leak: the observer
+        only has to choose among whoever sent in that batch. This isolates which
+        mechanism does the work — it is the cover traffic.</p>
+      </article>
+    </div>
+    <p class="honest">Honest limits, even for Veil: a tiny network has a tiny
+    anonymity set no matter what; a compromised or malicious mix, endpoint
+    compromise, and active watermarking are not solved here; and constant-rate
+    sending on a phone costs real battery and data. The Python benchmark in this
+    repository measures the same trade-offs over thousands of seeded messages —
+    this page is the intuition, not the evidence.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Veil Protocol · crazy slate 9 · research toy. Simulation runs entirely in
+  your browser; nothing is sent anywhere.</p>
+</footer>
+
+<script src="veil.js"></script>
+</body>
+</html>
